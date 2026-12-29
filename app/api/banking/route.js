@@ -7,21 +7,40 @@ const supabase = createClient(
 );
 
 export async function GET() {
-  const [acc, txn, aud] = await Promise.all([
-    supabase.from('accounts').select('*').order('account_id'),
-    supabase.from('transactions').select('*').order('txn_id', { ascending: false }).limit(8),
-    supabase.from('audit_logs').select('*').order('log_id', { ascending: false }).limit(8),
+  const [acc, fraud, aud] = await Promise.all([
+    supabase.from('v_customer_portfolio_rank').select('*').order('wealth_rank'),
+    supabase.from('v_fraud_velocity_monitor').select('*').limit(10),
+    supabase.from('audit_logs').select('*').order('log_id', { ascending: false }).limit(10),
   ]);
-  return NextResponse.json({ accounts: acc.data || [], transactions: txn.data || [], audits: aud.data || [] });
+  return NextResponse.json({
+    accounts: acc.data || [],
+    transactions: fraud.data || [],
+    audits: aud.data || [],
+  });
 }
 
 export async function POST(req) {
-  const { fromId, toId, amount } = await req.json();
+  const body = await req.json();
   const start = Date.now();
+
+  if (body.action === 'EOD_BATCH') {
+    const { data, error } = await supabase.rpc('rpc_trigger_eod_batch', { p_rate: Number(body.rate || 4.5) });
+    return NextResponse.json({
+      result: data || { status: 'FAILED', message: error?.message },
+      sqlExecuted: `CALL sp_run_eod_interest_batch(${body.rate || 4.5}); -- Cursor FOR UPDATE + trg_account_audit`,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  const { fromId, toId, amount } = body;
   const { data, error } = await supabase.rpc('rpc_execute_transfer', {
     p_from: Number(fromId),
     p_to: Number(toId),
     p_amt: Number(amount),
   });
-  return NextResponse.json({ result: data || { status: 'FAILED', message: error?.message }, durationMs: Date.now() - start });
+  return NextResponse.json({
+    result: data || { status: 'FAILED', message: error?.message },
+    sqlExecuted: `CALL sp_transfer_funds(${fromId}, ${toId}, ${amount}); -- Deadlock-safe LEAST/GREATEST lock`,
+    durationMs: Date.now() - start,
+  });
 }
