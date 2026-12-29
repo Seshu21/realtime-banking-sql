@@ -23,6 +23,17 @@ export async function POST(req) {
   const body = await req.json();
   const start = Date.now();
 
+  if (body.action === 'SQL_QUERY') {
+    const { data, error } = await supabase.rpc('rpc_run_readonly_sql', {
+      p_sql: body.sql,
+    });
+    return NextResponse.json({
+      result: data || { status: 'FAILED', message: error?.message, rows: [] },
+      sqlExecuted: body.sql,
+      durationMs: Date.now() - start,
+    });
+  }
+
   if (body.action === 'EOD_BATCH') {
     const { data, error } = await supabase.rpc('rpc_trigger_eod_batch', { p_rate: Number(body.rate || 4.5) });
     return NextResponse.json({

@@ -1,6 +1,47 @@
 'use client';
 import { useState, useEffect } from 'react';
 
+const SAMPLE_QUERIES = [
+  {
+    label: 'Window Functions: Running Balance & Rank',
+    sql: `SELECT account_id, holder_name, account_type, balance,
+       DENSE_RANK() OVER (ORDER BY balance DESC) AS wealth_rank,
+       SUM(balance) OVER (PARTITION BY account_type) AS type_pool_total
+FROM accounts
+ORDER BY balance DESC;`,
+  },
+  {
+    label: 'Recursive CTE: 12-Month Loan Amortization',
+    sql: `WITH RECURSIVE emi_schedule AS (
+  SELECT 1 AS month_no, 500000.00::NUMERIC(12,2) AS opening_bal,
+         43957.95::NUMERIC(12,2) AS emi, 4166.67::NUMERIC(12,2) AS interest,
+         39791.28::NUMERIC(12,2) AS principal, 460208.72::NUMERIC(12,2) AS closing_bal
+  UNION ALL
+  SELECT month_no + 1, closing_bal, emi,
+         ROUND(closing_bal * 0.10 / 12, 2),
+         ROUND(emi - (closing_bal * 0.10 / 12), 2),
+         GREATEST(0, ROUND(closing_bal - (emi - (closing_bal * 0.10 / 12)), 2))
+  FROM emi_schedule WHERE month_no < 12
+)
+SELECT * FROM emi_schedule;`,
+  },
+  {
+    label: 'Fraud Velocity: LAG() Time-Delta Analysis',
+    sql: `SELECT txn_id, from_account, to_account, amount,
+       ROUND(EXTRACT(EPOCH FROM (created_at - LAG(created_at) OVER (PARTITION BY from_account ORDER BY created_at)))::NUMERIC, 1) AS secs_gap,
+       COUNT(*) OVER (PARTITION BY from_account) AS total_sender_txns
+FROM transactions
+ORDER BY txn_id DESC LIMIT 10;`,
+  },
+  {
+    label: 'Audit Trail: Balance Mutation Deltas',
+    sql: `SELECT log_id, account_id, old_balance, new_balance,
+       (new_balance - old_balance) AS net_delta, changed_at
+FROM audit_logs
+ORDER BY log_id DESC LIMIT 10;`,
+  },
+];
+
 export default function CitiStyleBankingDashboard() {
   const [data, setData] = useState({ accounts: [], transactions: [], audits: [] });
   const [activeTab, setActiveTab] = useState('OVERVIEW');
@@ -8,6 +49,12 @@ export default function CitiStyleBankingDashboard() {
   const [toId, setToId] = useState(2);
   const [amount, setAmount] = useState(15000);
   const [loading, setLoading] = useState(false);
+
+  // SQL Sandbox State
+  const [sqlInput, setSqlInput] = useState(SAMPLE_QUERIES[0].sql);
+  const [sqlResult, setSqlResult] = useState({ status: 'IDLE', rows: [], message: '', ms: 0 });
+  const [sqlRunning, setSqlRunning] = useState(false);
+
   const [consoleLogs, setConsoleLogs] = useState([
     {
       time: new Date().toLocaleTimeString(),
@@ -47,8 +94,26 @@ export default function CitiStyleBankingDashboard() {
     setLoading(false);
   };
 
+  const runSandboxSql = async () => {
+    setSqlRunning(true);
+    const res = await fetch('/api/banking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'SQL_QUERY', sql: sqlInput }),
+    });
+    const json = await res.json();
+    setSqlResult({
+      status: json.result.status,
+      rows: json.result.rows || [],
+      message: json.result.message || '',
+      ms: json.durationMs,
+    });
+    setSqlRunning(false);
+  };
+
   const totalAssets = data.accounts.reduce((sum, a) => sum + Number(a.balance || 0), 0);
   const fraudAlerts = data.transactions.filter((t) => t.risk_flag !== 'NORMAL').length;
+  const resultColumns = sqlResult.rows.length > 0 ? Object.keys(sqlResult.rows[0]) : [];
 
   const cardStyle = {
     background: '#FFFFFF',
@@ -62,7 +127,7 @@ export default function CitiStyleBankingDashboard() {
     <div>
       {/* Citibank Signature Top Navy Navigation Bar */}
       <header style={{ background: 'linear-gradient(90deg, #003B70 0%, #002D56 100%)', color: '#FFFFFF', borderBottom: '3px solid #D9261C' }}>
-        <div style={{ maxWidth: '1240px', margin: '0 auto', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ maxWidth: '1240px', margin: '0 auto', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
             <div style={{ fontSize: '24px', fontWeight: '800', letterSpacing: '-0.5px' }}>
               citi<span style={{ color: '#00BDF2', fontWeight: '400' }}>core</span>
@@ -72,7 +137,7 @@ export default function CitiStyleBankingDashboard() {
             </span>
           </div>
           <nav style={{ display: 'flex', gap: '8px' }}>
-            {['OVERVIEW', 'TRANSFERS & BATCH', 'FRAUD & AUDIT'].map((tab) => (
+            {['OVERVIEW', 'SQL SANDBOX', 'FRAUD & AUDIT'].map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
@@ -124,6 +189,132 @@ export default function CitiStyleBankingDashboard() {
             <div style={{ fontSize: '26px', fontWeight: '700', color: '#0F172A', marginTop: '6px' }}>{data.audits.length}</div>
             <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px' }}>AFTER UPDATE Trigger Active</div>
           </div>
+        </div>
+
+        {/* Interactive SQL Query Sandbox Section */}
+        <div style={{ ...cardStyle, marginBottom: '24px', borderTop: '4px solid #003B70' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+            <div>
+              <h3 style={{ margin: 0, color: '#003B70', fontSize: '16px' }}>Interactive SQL Query Sandbox (Read-Only Engine)</h3>
+              <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#64748B' }}>
+                Test Window Functions, Recursive CTEs, Joins, and Analytical Queries live against your Supabase PostgreSQL tables
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {SAMPLE_QUERIES.map((q, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => setSqlInput(q.sql)}
+                  style={{
+                    background: '#F1F5F9',
+                    color: '#003B70',
+                    border: '1px solid #CBD5E1',
+                    padding: '5px 10px',
+                    borderRadius: '6px',
+                    fontSize: '11px',
+                    fontWeight: '600',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <textarea
+            rows={5}
+            value={sqlInput}
+            onChange={(e) => setSqlInput(e.target.value)}
+            placeholder="Write a SELECT or WITH (CTE) query here..."
+            style={{
+              width: '100%',
+              fontFamily: 'monospace',
+              fontSize: '13px',
+              background: '#0F172A',
+              color: '#38BDF8',
+              padding: '12px',
+              borderRadius: '6px',
+              border: '1px solid #334155',
+              boxSizing: 'border-box',
+              resize: 'vertical',
+            }}
+          />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
+            <span style={{ fontSize: '11px', color: '#64748B' }}>
+              Allowed: SELECT / WITH queries on accounts, transactions, audit_logs, and views
+            </span>
+            <button
+              type="button"
+              disabled={sqlRunning}
+              onClick={runSandboxSql}
+              style={{
+                background: '#003B70',
+                color: '#FFFFFF',
+                border: 'none',
+                padding: '9px 18px',
+                borderRadius: '6px',
+                fontWeight: '600',
+                fontSize: '13px',
+                cursor: 'pointer',
+              }}
+            >
+              {sqlRunning ? 'Executing SQL...' : '▶ Run SQL Query'}
+            </button>
+          </div>
+
+          {/* SQL Sandbox Output Grid */}
+          {sqlResult.status !== 'IDLE' && (
+            <div style={{ marginTop: '16px', borderTop: '1px solid #E2E8F0', paddingTop: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '8px' }}>
+                <span style={{ fontWeight: '700', color: sqlResult.status === 'SUCCESS' ? '#16A34A' : '#D9261C' }}>
+                  {sqlResult.status === 'SUCCESS'
+                    ? `✓ Query returned ${sqlResult.rows.length} row(s) in ${sqlResult.ms}ms`
+                    : `✕ Error: ${sqlResult.message}`}
+                </span>
+              </div>
+
+              {sqlResult.status === 'SUCCESS' && sqlResult.rows.length > 0 && (
+                <div style={{ overflowX: 'auto', border: '1px solid #E2E8F0', borderRadius: '6px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${resultColumns.length}, minmax(120px, 1fr))`,
+                      background: '#F8FAFC',
+                      fontWeight: '700',
+                      fontSize: '11px',
+                      color: '#475569',
+                      borderBottom: '1px solid #E2E8F0',
+                    }}
+                  >
+                    {resultColumns.map((col) => (
+                      <div key={col} style={{ padding: '8px 10px', textTransform: 'uppercase' }}>{col}</div>
+                    ))}
+                  </div>
+                  {sqlResult.rows.map((row, rIdx) => (
+                    <div
+                      key={rIdx}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: `repeat(${resultColumns.length}, minmax(120px, 1fr))`,
+                        fontSize: '12px',
+                        borderBottom: '1px solid #F1F5F9',
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {resultColumns.map((col) => (
+                        <div key={col} style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {row[col] === null ? 'NULL' : String(row[col])}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Account Cards with SQL Window Function Ranks & Liquidity Bars */}
