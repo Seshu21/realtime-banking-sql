@@ -1,8 +1,14 @@
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 
+export const dynamic = 'force-dynamic';
+
+// Automatically strip /rest/v1 or trailing slashes so PostgREST never doubles the path
+const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://aajgsxhoxwrpdtdsitge.supabase.co';
+const cleanUrl = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+
 const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL,
+  cleanUrl,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
@@ -38,7 +44,7 @@ export async function POST(req) {
     const { data, error } = await supabase.rpc('rpc_trigger_eod_batch', { p_rate: Number(body.rate || 4.5) });
     return NextResponse.json({
       result: data || { status: 'FAILED', message: error?.message },
-      sqlExecuted: `CALL sp_run_eod_interest_batch(${body.rate || 4.5}); -- Cursor FOR UPDATE + trg_account_audit`,
+      sqlExecuted: `CALL sp_run_eod_interest_batch(${body.rate || 4.5});`,
       durationMs: Date.now() - start,
     });
   }
@@ -51,7 +57,7 @@ export async function POST(req) {
   });
   return NextResponse.json({
     result: data || { status: 'FAILED', message: error?.message },
-    sqlExecuted: `CALL sp_transfer_funds(${fromId}, ${toId}, ${amount}); -- Deadlock-safe LEAST/GREATEST lock`,
+    sqlExecuted: `CALL sp_transfer_funds(${fromId}, ${toId}, ${amount});`,
     durationMs: Date.now() - start,
   });
 }
